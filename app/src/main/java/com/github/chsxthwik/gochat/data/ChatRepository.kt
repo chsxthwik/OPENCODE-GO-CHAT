@@ -32,6 +32,8 @@ class ChatRepository(private val db: ChatDatabase) {
     suspend fun createConversation(model: String): Conversation {
         val now = System.currentTimeMillis()
         val c = Conversation(UUID.randomUUID().toString(), "New chat", model, now, now)
+        // a fresh chat replaces any untouched ones instead of piling up in the drawer
+        dao.pruneEmptyConversations(keep = c.id)
         dao.upsertConversation(c)
         return c
     }

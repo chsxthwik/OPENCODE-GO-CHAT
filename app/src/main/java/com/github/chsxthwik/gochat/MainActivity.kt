@@ -10,6 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
@@ -25,6 +27,7 @@ import com.github.chsxthwik.gochat.data.ReplyNotifier
 import com.github.chsxthwik.gochat.data.Role
 import com.github.chsxthwik.gochat.ui.*
 import com.github.chsxthwik.gochat.ui.theme.GoChatTheme
+import com.github.chsxthwik.gochat.ui.theme.GoColors
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -72,7 +75,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (!ui.hasKey) {
+                if (!ui.keyLoaded) {
+                    // stored key is still being read; a blank canvas beats a flash of onboarding
+                    Box(Modifier.fillMaxSize().background(GoColors.Bg))
+                } else if (!ui.hasKey) {
                     OnboardingScreen(ui = ui, onConnect = vm::connect)
                 } else {
                     ModalNavigationDrawer(
@@ -80,7 +86,7 @@ class MainActivity : ComponentActivity() {
                         drawerContent = {
                             ModalDrawerSheet(
                                 modifier = Modifier.width(300.dp).fillMaxHeight(),
-                                drawerContainerColor = com.github.chsxthwik.gochat.ui.theme.GoColors.Bg,
+                                drawerContainerColor = GoColors.Bg,
                             ) {
                                 ChatListScreen(
                                     conversations = ui.conversations,

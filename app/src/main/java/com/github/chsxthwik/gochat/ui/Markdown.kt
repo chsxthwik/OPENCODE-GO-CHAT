@@ -33,6 +33,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.chsxthwik.gochat.ui.theme.GoColors
+import com.github.chsxthwik.gochat.ui.theme.GoShape
 import com.github.chsxthwik.gochat.ui.theme.GoType
 
 internal sealed class Block {
@@ -83,9 +84,12 @@ internal fun parseBlocks(md: String): List<Block> {
             line.trimStart().matches(Regex("^([-*+] .+)|(\\d+[.)] .+)")) -> {
                 flushPara()
                 val trimmed = line.trimStart()
+                // two spaces (or a tab) per nesting level, capped so deep lists stay readable
+                val lead = line.takeWhile { it == ' ' || it == '\t' }.fold(0) { acc, c -> acc + if (c == '\t') 2 else 1 }
+                val indent = (lead / 2).coerceAtMost(3)
                 val m = Regex("^(\\d+)[.)] ").find(trimmed)
-                if (m != null) out += Block.Bullet(0, trimmed.substring(m.value.length), true, m.groupValues[1])
-                else out += Block.Bullet(0, trimmed.drop(2), false, "")
+                if (m != null) out += Block.Bullet(indent, trimmed.substring(m.value.length), true, m.groupValues[1])
+                else out += Block.Bullet(indent, trimmed.drop(2), false, "")
             }
             line.trimStart().matches(Regex("^(---+|\\*\\*\\*+|___+)\\s*$")) -> {
                 flushPara(); out += Block.Rule()
@@ -155,9 +159,9 @@ private fun AnnotatedString.Builder.appendStyled(s: String) {
                     i = end + 1; seg = i
                 } else i++
             }
-            s.startsWith("*", i) || s.startsWith("_", i) -> {
+            (s.startsWith("*", i) || s.startsWith("_", i)) && isEmphasisOpen(s, i) -> {
                 val ch = s[i]
-                val end = s.indexOf(ch, i + 1)
+                val end = findEmphasisClose(s, ch, i + 1)
                 if (end > i + 1) {
                     emitPlain()
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(s.substring(i + 1, end)) }
@@ -168,6 +172,23 @@ private fun AnnotatedString.Builder.appendStyled(s: String) {
         }
     }
     if (s.length > seg) append(s.substring(seg))
+}
+
+/** `_x_` / `*x*` opens only at a word start, so snake_case and 2*3*4 stay literal. */
+private fun isEmphasisOpen(s: String, i: Int): Boolean {
+    val before = if (i > 0) s[i - 1] else ' '
+    val after = s.getOrNull(i + 1) ?: return false
+    return !before.isLetterOrDigit() && !after.isWhitespace()
+}
+
+private fun findEmphasisClose(s: String, ch: Char, from: Int): Int {
+    var j = s.indexOf(ch, from)
+    while (j > 0) {
+        val after = s.getOrNull(j + 1)
+        if (!s[j - 1].isWhitespace() && (after == null || !after.isLetterOrDigit())) return j
+        j = s.indexOf(ch, j + 1)
+    }
+    return -1
 }
 
 private fun tintCode(code: String): AnnotatedString = buildAnnotatedString {
@@ -203,13 +224,13 @@ fun MarkdownText(
 ) {
     val blocks = remember(markdown) { parseBlocks(markdown) }
     val clipboard = LocalClipboardManager.current
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        blocks.forEach { b ->
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        blocks.forEachIndexed { index, b ->
             when (b) {
                 is Block.Para -> {
                     val styled = remember(b.text) { inline(b.text) }
                     SelectionContainer {
-                        Text(styled, style = MaterialTheme.typography.bodyLarge)
+                        Text(styled, style = GoType.Body)
                     }
                 }
                 is Block.Heading -> {
@@ -219,51 +240,47 @@ fun MarkdownText(
                         3 -> GoType.Title
                         else -> GoType.TitleSmall.copy(fontWeight = FontWeight.Bold)
                     }
-                    Text(b.text, style = style)
+                    Text(inline(b.text), style = style, modifier = Modifier.padding(top = if (index > 0) 8.dp else 0.dp))
                 }
-                is Block.Quote -> Row(
-                    Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(GoColors.Surface)
-                        .border(1.dp, GoColors.Line, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Box(Modifier.width(3.dp).height(18.dp).background(GoColors.Accent))
-                    Spacer(Modifier.width(8.dp))
-                    Text(inline(b.text), style = MaterialTheme.typography.bodyMedium, color = GoColors.TextDim)
+                is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+                    Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(GoColors.LineStrong))
+                    Spacer(Modifier.width(12.dp))
+                    Text(inline(b.text), style = GoType.Body.copy(color = GoColors.TextDim))
                 }
-                is Block.Bullet -> Row {
+                is Block.Bullet -> Row(Modifier.padding(start = (b.indent * 18).dp)) {
                     Text(
-                        if (b.ordered) "${b.num}." else "•",
-                        color = GoColors.Accent,
-                        modifier = Modifier.width(20.dp),
-                        style = MaterialTheme.typography.bodyLarge,
+                        if (b.ordered) "${b.num}." else if (b.indent == 0) "\u2022" else "\u25E6",
+                        style = GoType.Body.copy(color = GoColors.TextDim, fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.widthIn(min = 20.dp).padding(end = 6.dp),
                     )
-                    Text(inline(b.text), style = MaterialTheme.typography.bodyLarge)
+                    Text(inline(b.text), style = GoType.Body)
                 }
                 is Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(GoColors.Line))
                 is Block.Code -> Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(GoShape.M))
                         .background(GoColors.CodeBg)
-                        .border(1.dp, GoColors.Line, RoundedCornerShape(10.dp))
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .background(GoColors.Surface)
+                            .padding(start = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            b.lang.ifBlank { "code" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = GoColors.TextFaint,
+                            b.lang.lowercase(),
+                            style = GoType.Caption,
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(
                             onClick = { clipboard.setText(AnnotatedString(b.code)); onCopied("Code copied") },
-                            modifier = Modifier.minimumInteractiveComponentSize().size(30.dp),
+                            modifier = Modifier.size(40.dp),
                         ) {
-                            Icon(Icons.Default.ContentCopy, "copy code", tint = GoColors.TextDim, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.ContentCopy, "Copy code", tint = GoColors.TextFaint, modifier = Modifier.size(16.dp))
                         }
                     }
                     SelectionContainer {
@@ -272,8 +289,7 @@ fun MarkdownText(
                             style = GoType.Code,
                             modifier = Modifier
                                 .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 12.dp)
-                                .padding(bottom = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                         )
                     }
                 }
@@ -281,20 +297,20 @@ fun MarkdownText(
                     val scroll = rememberScrollState()
                     Column(
                         Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, GoColors.Line, RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(GoShape.M))
+                            .border(1.dp, GoColors.Line, RoundedCornerShape(GoShape.M))
                             .horizontalScroll(scroll)
                     ) {
                         b.rows.forEachIndexed { ri, row ->
                             Row(
                                 Modifier
-                                    .background(if (ri == 0) GoColors.SurfaceHigh else GoColors.Surface)
+                                    .background(if (ri == 0) GoColors.Surface else GoColors.Bg)
                                     .padding(horizontal = 4.dp)
                             ) {
                                 row.forEach { cell ->
                                     Text(
                                         inline(cell),
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = GoType.BodySmall.copy(fontSize = 14.sp, lineHeight = 20.sp),
                                         fontWeight = if (ri == 0) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (ri == 0) GoColors.Text else GoColors.TextDim,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).widthIn(min = 60.dp),

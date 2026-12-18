@@ -81,6 +81,13 @@ interface ChatDao {
     @Query("DELETE FROM conversations WHERE id = :id")
     suspend fun deleteConversation(id: String)
 
+    /** Drops untouched chats: no messages, no draft, no instructions, not pinned. */
+    @Query(
+        "DELETE FROM conversations WHERE id != :keep AND pinned = 0 AND draft = '' AND systemPrompt = '' " +
+            "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.conversationId = conversations.id)"
+    )
+    suspend fun pruneEmptyConversations(keep: String)
+
     @Query("SELECT * FROM messages WHERE conversationId = :convId ORDER BY createdAt ASC, rowid ASC")
     fun messages(convId: String): Flow<List<MessageEntity>>
 

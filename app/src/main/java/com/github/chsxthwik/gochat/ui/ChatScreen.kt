@@ -1,6 +1,10 @@
 package com.github.chsxthwik.gochat.ui
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -13,13 +17,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -32,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
@@ -54,12 +63,18 @@ import androidx.compose.ui.unit.sp
 import com.github.chsxthwik.gochat.ChatViewModel
 import com.github.chsxthwik.gochat.UiState
 import com.github.chsxthwik.gochat.data.*
+import com.github.chsxthwik.gochat.ui.components.GoDialog
+import com.github.chsxthwik.gochat.ui.components.GoField
 import com.github.chsxthwik.gochat.ui.components.GoIconButton
+import com.github.chsxthwik.gochat.ui.components.GoSheetAction
+import com.github.chsxthwik.gochat.ui.components.GoSheetHeader
 import com.github.chsxthwik.gochat.ui.theme.GoColors
 import com.github.chsxthwik.gochat.ui.theme.GoShape
 import com.github.chsxthwik.gochat.ui.theme.GoType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -67,12 +82,61 @@ import java.util.Locale
 
 private val ATTACHMENT_JSON = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
-private val SUGGESTIONS = listOf(
-    "Explain this codebase structure",
-    "Write a small CLI tool in Go",
-    "Debug: why is my list reversed?",
-    "Draft a clean README section",
+/** Starters fill the composer; they are prefixes the user finishes, not canned prompts. */
+private val STARTERS = listOf(
+    "Review this code for bugs:\n\n",
+    "Explain this error:\n\n",
+    "Summarize in five bullets:\n\n",
 )
+
+private const val MAX_TEXT_BYTES = 64_000
+private const val MAX_IMAGE_EDGE = 1400
+
+/** Display name from the provider, or null when it doesn't expose one. */
+private fun displayName(ctx: Context, uri: Uri): String? =
+    runCatching {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+/** Reads at most [MAX_TEXT_BYTES]; refuses files that look binary. Runs on IO. */
+private suspend fun readTextAttachment(ctx: Context, uri: Uri): Result<Attachment> = withContext(Dispatchers.IO) {
+    runCatching {
+        val name = displayName(ctx, uri) ?: "file.txt"
+        val bytes = ctx.contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(MAX_TEXT_BYTES)
+            var n = 0
+            while (n < buf.size) {
+                val r = input.read(buf, n, buf.size - n)
+                if (r < 0) break
+                n += r
+            }
+            buf.copyOf(n)
+        } ?: error("Couldn't open $name")
+        require(bytes.none { it == 0.toByte() }) { "$name isn't a text file" }
+        Attachment(name, "text/plain", text = String(bytes, Charsets.UTF_8).trimEnd('\uFFFD'))
+    }
+}
+
+/** Downscales to [MAX_IMAGE_EDGE] and re-encodes as JPEG. Runs on IO. */
+private suspend fun readImageAttachment(ctx: Context, uri: Uri): Result<Attachment> = withContext(Dispatchers.IO) {
+    runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "That image couldn't be read" }
+        var sample = 1
+        while (bounds.outWidth / sample > MAX_IMAGE_EDGE || bounds.outHeight / sample > MAX_IMAGE_EDGE) sample *= 2
+        val bmp = ctx.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: error("That image couldn't be read")
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        bmp.recycle()
+        val b64 = "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        Attachment(displayName(ctx, uri) ?: "image.jpg", "image/jpeg", imageBase64 = b64)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -109,9 +173,13 @@ fun ChatScreen(
     val snack = remember { SnackbarHostState() }
     fun toast(msg: String) = scope.launch { snack.showSnackbar(msg) }
 
-    // drafts: restore the saved draft, persist after a typing pause
-    LaunchedEffect(ui.currentId) { input = ui.draft }
-    LaunchedEffect(input) { if (input != ui.draft) { delay(350); vm.saveDraft(input) } }
+    // drafts: restore once the chat's draft has loaded, persist after a typing pause
+    LaunchedEffect(ui.currentId, ui.draftFor) {
+        input = if (ui.draftFor != null && ui.draftFor == ui.currentId) ui.draft else ""
+    }
+    LaunchedEffect(input) {
+        if (ui.draftFor == ui.currentId && input != ui.draft) { delay(350); vm.saveDraft(input) }
+    }
 
     // day separators fold into the row list; search matches jump to display indices
     val displayItems = remember(ui.messages, ui.earlierCount) {
@@ -145,47 +213,45 @@ fun ChatScreen(
         if (i != null) listState.animateScrollToItem(i)
     }
 
+    fun addAttachment(result: Result<Attachment>) {
+        result.onSuccess { attachments = attachments + it }
+            .onFailure { toast(it.message?.takeIf { m -> m.length < 80 } ?: "Couldn't attach that file") }
+    }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        runCatching {
-            ctx.contentResolver.openInputStream(uri)?.use { input ->
-                val bytes = input.readBytes()
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                var sample = 1
-                while (opts.outWidth / sample > 1400 || opts.outHeight / sample > 1400) sample *= 2
-                val bmp = BitmapFactory.decodeByteArray(
-                    bytes, 0, bytes.size,
-                    BitmapFactory.Options().apply { inSampleSize = sample },
-                ) ?: return@runCatching
-                val out = ByteArrayOutputStream()
-                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out)
-                val b64 = "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                val name = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                    if (c.moveToFirst()) c.getString(0) else null
-                } ?: "image.jpg"
-                attachments = attachments + Attachment(name, "image/jpeg", imageBase64 = b64)
+        if (uri != null) scope.launch { addAttachment(readImageAttachment(ctx, uri)) }
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch { addAttachment(readTextAttachment(ctx, uri)) }
+    }
+
+    // follow the bottom of the conversation while a reply streams, until the user scrolls up
+    val showThinking = ui.thinking && ui.agentTasks.none { it.status == AgentTaskStatus.RUNNING.name }
+    val rowCount = displayItems.size + if (showThinking) 1 else 0
+    var followBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect {
+            when (it) {
+                is DragInteraction.Start -> followBottom = false
+                is DragInteraction.Stop, is DragInteraction.Cancel -> if (!listState.canScrollForward) followBottom = true
             }
         }
     }
-
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        runCatching {
-            val name = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            } ?: "file.txt"
-            val text = ctx.contentResolver.openInputStream(uri)?.use { input ->
-                String(input.readBytes().take(64_000).toByteArray(), Charsets.UTF_8)
-            } ?: return@runCatching
-            attachments = attachments + Attachment(name, "text/plain", text = text)
-        }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.canScrollForward }.collect { if (!it) followBottom = true }
     }
-
-    LaunchedEffect(ui.messages.size, ui.streamingText.length) {
-        if (ui.messages.isNotEmpty() && listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 >= displayItems.size - 2)
-            listState.animateScrollToItem(displayItems.size - 1)
+    suspend fun scrollToBottom() {
+        if (rowCount == 0) return
+        listState.scrollToItem(rowCount - 1)
+        val info = listState.layoutInfo
+        val last = info.visibleItemsInfo.lastOrNull() ?: return
+        val overflow = last.offset + last.size - (info.viewportEndOffset - info.afterContentPadding)
+        if (overflow > 0) listState.scrollBy(overflow.toFloat())
     }
+    LaunchedEffect(ui.currentId) { followBottom = true }
+    LaunchedEffect(rowCount, ui.streamingText.length, ui.currentId) {
+        if (followBottom && chatSearch == null) scrollToBottom()
+    }
+    BackHandler(enabled = chatSearch != null) { chatSearch = null; matchPos = 0 }
 
     Box(Modifier.fillMaxSize().background(GoColors.Bg)) {
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -194,58 +260,65 @@ fun ChatScreen(
             Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onOpenDrawer) { Icon(Icons.Default.Menu, "chats", tint = GoColors.TextDim) }
+            IconButton(onClick = onOpenDrawer) { Icon(Icons.Default.Menu, "Chats", tint = GoColors.TextDim) }
             if (chatSearch != null) {
-                OutlinedTextField(
+                GoField(
                     value = chatSearch!!,
                     onValueChange = { chatSearch = it },
-                    modifier = Modifier.weight(1f).height(52.dp).focusRequester(searchFocus),
-                    placeholder = { Text("Search this chat", style = GoType.Caption.copy(color = GoColors.TextFaint)) },
+                    modifier = Modifier.weight(1f).focusRequester(searchFocus),
+                    placeholder = "Search this chat",
                     singleLine = true,
-                    textStyle = GoType.Body.copy(color = GoColors.Text),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = GoColors.Accent.copy(alpha = 0.5f),
-                        unfocusedBorderColor = GoColors.Line,
-                    ),
+                    textStyle = GoType.BodyDim.copy(color = GoColors.Text),
+                    container = GoColors.Surface,
                 )
                 if ((chatSearch ?: "").trim().length >= 2) {
                     Text(
-                        if (searchMatches.isEmpty()) "0/0" else "${matchPos + 1}/${searchMatches.size}",
-                        style = GoType.Caption,
+                        if (searchMatches.isEmpty()) "0 of 0" else "${matchPos + 1} of ${searchMatches.size}",
+                        style = GoType.CaptionStrong,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     IconButton(
                         onClick = { if (matchPos > 0) matchPos-- },
                         enabled = matchPos > 0,
-                    ) { Icon(Icons.Default.KeyboardArrowUp, "older match", tint = if (matchPos > 0) GoColors.TextDim else GoColors.TextFaint) }
+                    ) { Icon(Icons.Default.KeyboardArrowUp, "Previous match", tint = if (matchPos > 0) GoColors.TextDim else GoColors.TextFaint) }
                     IconButton(
                         onClick = { if (matchPos < searchMatches.size - 1) matchPos++ },
                         enabled = matchPos < searchMatches.size - 1,
-                    ) { Icon(Icons.Default.KeyboardArrowDown, "newer match", tint = if (matchPos < searchMatches.size - 1) GoColors.TextDim else GoColors.TextFaint) }
+                    ) { Icon(Icons.Default.KeyboardArrowDown, "Next match", tint = if (matchPos < searchMatches.size - 1) GoColors.TextDim else GoColors.TextFaint) }
                 }
-                IconButton(onClick = { chatSearch = null; matchPos = 0 }) { Icon(Icons.Default.Close, "close search", tint = GoColors.TextDim) }
+                IconButton(onClick = { chatSearch = null; matchPos = 0 }) { Icon(Icons.Default.Close, "Close search", tint = GoColors.TextDim) }
             } else {
-            Column(Modifier.weight(1f).clickable { modelSheet = true }) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(GoShape.S))
+                    .clickable(onClickLabel = "Change model") { modelSheet = true }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
                 Text(
                     conv?.title ?: "GoChat",
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = GoType.Title,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(ui.model.ifBlank { "pick model" }, style = MaterialTheme.typography.labelSmall, color = GoColors.Accent)
-                    Icon(Icons.Default.KeyboardArrowDown, null, tint = GoColors.TextFaint, modifier = Modifier.size(14.dp))
+                    Text(
+                        ui.model.ifBlank { "Choose a model" },
+                        style = GoType.MonoDim.copy(color = GoColors.Accent, fontSize = 12.sp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(Icons.Default.KeyboardArrowDown, null, tint = GoColors.TextFaint, modifier = Modifier.size(16.dp))
                     if (ui.contextTokens > 0) {
-                        val tok = if (ui.contextTokens >= 1000) "~${"%.1f".format(ui.contextTokens / 1000f)}k" else "~${ui.contextTokens}"
+                        val tok = if (ui.contextTokens >= 1000) "${"%.1f".format(ui.contextTokens / 1000f)}k" else "${ui.contextTokens}"
                         Text(
-                            "  ·  $tok tok" + if (ui.contextDropped > 0) " · ${ui.contextDropped} trimmed" else "",
-                            style = MaterialTheme.typography.labelSmall, color = GoColors.TextFaint,
+                            " $tok tokens" + if (ui.contextDropped > 0) " · ${ui.contextDropped} not sent" else "",
+                            style = GoType.Caption, maxLines = 1,
                         )
                     }
                 }
             }
-            IconButton(onClick = { chatSearch = "" }) { Icon(Icons.Default.Search, "search this chat", tint = GoColors.TextDim) }
-            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "more", tint = GoColors.TextDim) }
+            IconButton(onClick = { chatSearch = "" }) { Icon(Icons.Default.Search, "Search this chat", tint = GoColors.TextDim) }
+            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "More options", tint = GoColors.TextDim) }
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
@@ -253,7 +326,7 @@ fun ChatScreen(
                     leadingIcon = { Icon(Icons.Default.Edit, null) },
                     trailingIcon = {
                         if (conv?.systemPrompt?.isNotBlank() == true)
-                            Text("set", style = GoType.Caption.copy(color = GoColors.Accent))
+                            Box(Modifier.size(6.dp).background(GoColors.Accent, CircleShape))
                     },
                     onClick = { menuOpen = false; promptText = conv?.systemPrompt.orEmpty(); promptDialog = true },
                 )
@@ -286,75 +359,50 @@ fun ChatScreen(
         }
 
         if (promptDialog) {
-            BasicAlertDialog(onDismissRequest = { promptDialog = false }) {
-                Surface(
-                    shape = RoundedCornerShape(GoShape.M), color = GoColors.Surface,
-                    tonalElevation = 2.dp,
-                ) {
-                    Column(Modifier.padding(20.dp)) {
-                        Text("Chat instructions", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Overrides the app instructions for this chat only.",
-                            style = GoType.Caption.copy(color = GoColors.TextDim),
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedTextField(
-                            value = promptText,
-                            onValueChange = { promptText = it },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
-                            placeholder = { Text("e.g. Reply in terse, senior-engineer tone. No filler.", style = GoType.BodyDim.copy(color = GoColors.TextFaint)) },
-                            textStyle = GoType.Body.copy(color = GoColors.Text),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = GoColors.Accent.copy(alpha = 0.5f),
-                                unfocusedBorderColor = GoColors.Line,
-                            ),
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { promptDialog = false }) { Text("Cancel") }
-                            if (conv?.systemPrompt?.isNotBlank() == true) {
-                                TextButton(onClick = { vm.setChatSystemPrompt(""); promptDialog = false }) { Text("Clear", color = GoColors.Error) }
-                            }
-                            TextButton(onClick = { vm.setChatSystemPrompt(promptText); promptDialog = false }) { Text("Save") }
-                        }
+            GoDialog(
+                title = "Chat instructions",
+                message = "Used for this chat instead of your default instructions.",
+                onDismiss = { promptDialog = false },
+                actions = {
+                    if (conv?.systemPrompt?.isNotBlank() == true) {
+                        TextButton(onClick = { vm.setChatSystemPrompt(""); promptDialog = false }) { Text("Clear", color = GoColors.Error) }
+                        Spacer(Modifier.weight(1f))
                     }
-                }
+                    TextButton(onClick = { promptDialog = false }) { Text("Cancel", color = GoColors.TextDim) }
+                    TextButton(onClick = { vm.setChatSystemPrompt(promptText); promptDialog = false }) { Text("Save", color = GoColors.Accent) }
+                },
+            ) {
+                GoField(
+                    value = promptText,
+                    onValueChange = { promptText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "Answer in short paragraphs. Show code first.",
+                    minLines = 4, maxLines = 8,
+                    textStyle = GoType.BodyDim.copy(color = GoColors.Text),
+                    keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
+                )
             }
         }
 
         if (renameDialog) {
-            BasicAlertDialog(onDismissRequest = { renameDialog = false }) {
-                Surface(
-                    shape = RoundedCornerShape(GoShape.M), color = GoColors.Surface,
-                    tonalElevation = 2.dp,
-                ) {
-                    Column(Modifier.padding(20.dp)) {
-                        Text("Rename chat", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedTextField(
-                            value = renameText,
-                            onValueChange = { renameText = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            textStyle = GoType.Body.copy(color = GoColors.Text),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = GoColors.Accent.copy(alpha = 0.5f),
-                                unfocusedBorderColor = GoColors.Line,
-                            ),
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { renameDialog = false }) { Text("Cancel") }
-                            TextButton(
-                                onClick = { ui.currentId?.let { vm.renameChat(it, renameText) }; renameDialog = false },
-                                enabled = renameText.isNotBlank(),
-                            ) { Text("Save") }
-                        }
-                    }
-                }
+            GoDialog(
+                title = "Rename chat",
+                onDismiss = { renameDialog = false },
+                actions = {
+                    TextButton(onClick = { renameDialog = false }) { Text("Cancel", color = GoColors.TextDim) }
+                    TextButton(
+                        onClick = { ui.currentId?.let { vm.renameChat(it, renameText) }; renameDialog = false },
+                        enabled = renameText.isNotBlank(),
+                    ) { Text("Save", color = if (renameText.isNotBlank()) GoColors.Accent else GoColors.TextFaint) }
+                },
+            ) {
+                GoField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                )
             }
         }
 
@@ -371,14 +419,21 @@ fun ChatScreen(
                 Modifier.fillMaxWidth().background(GoColors.WarnSoft).padding(vertical = 5.dp),
                 horizontalArrangement = Arrangement.Center,
             ) {
-                Text("offline — replies will wait for a connection", style = GoType.Caption.copy(color = GoColors.Warn))
+Text("You're offline. Messages won't send until you reconnect.", style = GoType.Caption.copy(color = GoColors.Warn))
             }
         }
 
         // ── messages ─────────────────────────────────────────────
         Box(Modifier.weight(1f)) {
             if (ui.messages.isEmpty() && !streaming) {
-                EmptyState { s -> input = s }
+                EmptyState(
+                    model = ui.model,
+                    onPickModel = { modelSheet = true },
+                    onStarter = { s ->
+                        input = s
+                        scope.launch { delay(50); composerFocus.requestFocus(); keyboard?.show() }
+                    },
+                )
             } else {
                 LazyColumn(
                     state = listState,
@@ -404,19 +459,15 @@ fun ChatScreen(
                         },
                     ) { row ->
                         when (row) {
-                            ChatRowItem.LoadEarlier -> Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(GoColors.Surface)
-                                    .border(1.dp, GoColors.Line, RoundedCornerShape(8.dp))
-                                    .clickable { vm.loadEarlier() }
-                                    .padding(vertical = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
+                            ChatRowItem.LoadEarlier -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                 Text(
-                                    "load ${minOf(ui.earlierCount, 60)} earlier · ${ui.earlierCount} total",
-                                    style = GoType.Caption,
+                                    "Show ${minOf(ui.earlierCount, 60)} earlier messages",
+                                    style = GoType.Label.copy(fontSize = 13.sp, color = GoColors.TextDim),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(GoShape.Pill))
+                                        .background(GoColors.Surface)
+                                        .clickable(role = Role.Button) { vm.loadEarlier() }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
                                 )
                             }
                             is ChatRowItem.Day -> DaySeparator(row.label)
@@ -428,7 +479,7 @@ fun ChatScreen(
                                         .animateItem()
                                         .then(
                                             if (m.id == activeMatchId) {
-                                                Modifier.background(GoColors.AccentSoft.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                                                Modifier.background(GoColors.AccentSoft, RoundedCornerShape(GoShape.M))
                                             } else Modifier,
                                         ),
                                 ) {
@@ -450,128 +501,148 @@ fun ChatScreen(
                             }
                         }
                     }
-                    if (ui.thinking && ui.agentTasks.none { it.status == AgentTaskStatus.RUNNING.name }) item { ThinkingDots() }
+                    if (showThinking) item(key = "thinking") { ThinkingDots() }
                 }
             }
 
-            val showJump by remember {
-                derivedStateOf {
-                    val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    displayItems.size - 1 - last > 2
-                }
-            }
-            if (showJump) {
-                SmallFloatingActionButton(
-                    onClick = { scope.launch { listState.animateScrollToItem(displayItems.size - 1) } },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).size(36.dp),
-                    containerColor = GoColors.SurfaceHigh,
-                    contentColor = GoColors.Accent,
-                ) { Icon(Icons.Default.KeyboardArrowDown, "latest") }
-            }
-        }
-
-        // ── attachments preview ──────────────────────────────────
-        if (attachments.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                attachments.forEachIndexed { i, a ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = GoColors.SurfaceHigh,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, GoColors.Line),
-                    ) {
-                        Row(Modifier.padding(start = 10.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                if (a.imageBase64 != null) Icons.Default.Image else Icons.Default.Description,
-                                null, tint = GoColors.Accent, modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = GoType.MonoDim, modifier = Modifier.widthIn(max = 140.dp))
-                            IconButton(onClick = { attachments = attachments.toMutableList().also { it.removeAt(i) } }, modifier = Modifier.minimumInteractiveComponentSize().size(24.dp)) {
-                                Icon(Icons.Default.Close, "remove", tint = GoColors.TextFaint, modifier = Modifier.size(13.dp))
-                            }
-                        }
+            // shown once the user has scrolled away from the latest message
+            val canScrollDown by remember { derivedStateOf { listState.canScrollForward } }
+            if (!followBottom && canScrollDown) {
+                Surface(
+                    onClick = { followBottom = true; scope.launch { scrollToBottom() } },
+                    shape = CircleShape,
+                    color = GoColors.SurfaceTop,
+                    contentColor = GoColors.Text,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.KeyboardArrowDown, "Jump to latest", modifier = Modifier.size(22.dp))
                     }
                 }
             }
         }
 
         // ── composer ─────────────────────────────────────────────
+        val canSend = input.isNotBlank() || attachments.isNotEmpty()
+        val modelVision = ui.models.find { it.id == ui.model }?.vision ?: GoCatalog.supportsVision(ui.model)
+        var addMenu by remember { mutableStateOf(false) }
         Surface(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp),
+            shape = RoundedCornerShape(26.dp),
             color = GoColors.Surface,
-            border = androidx.compose.foundation.BorderStroke(1.dp, GoColors.Line),
         ) {
-            Row(Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
-                IconButton(onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    vm.setAgentMode(!ui.agentMode)
-                    toast(if (ui.agentMode) "Agent off — direct replies" else "Agent on — plans, steps, verification")
-                }) {
-                    Icon(
-                        Icons.Default.PlayArrow, "agent mode",
-                        tint = if (ui.agentMode) GoColors.Accent else GoColors.TextFaint,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                IconButton(onClick = { filePicker.launch(arrayOf("text/*", "application/json", "application/xml", "*/*")) }) {
-                    Icon(Icons.Default.AttachFile, "attach file", tint = GoColors.TextDim, modifier = Modifier.size(20.dp))
-                }
-                val modelVision = ui.models.find { it.id == ui.model }?.vision ?: GoCatalog.supportsVision(ui.model)
-                if (modelVision) {
-                    IconButton(onClick = { imagePicker.launch("image/*") }) {
-                        Icon(Icons.Default.Image, "attach image", tint = GoColors.TextDim, modifier = Modifier.size(20.dp))
+            Column {
+                if (ui.agentMode || attachments.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (ui.agentMode) {
+                            ComposerChip(
+                                icon = Icons.Default.Checklist, label = "Agent", accent = true,
+                                removeLabel = "Turn off agent mode", onRemove = { vm.setAgentMode(false) },
+                            )
+                        }
+                        attachments.forEachIndexed { i, a ->
+                            ComposerChip(
+                                icon = if (a.imageBase64 != null) Icons.Default.Image else Icons.Default.Description,
+                                label = a.name, accent = false,
+                                removeLabel = "Remove ${a.name}",
+                                onRemove = { attachments = attachments.toMutableList().also { it.removeAt(i) } },
+                            )
+                        }
                     }
                 }
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    modifier = Modifier.weight(1f).focusRequester(composerFocus),
-                    placeholder = {
-                        Text(
-                            if (ui.agentMode) "Describe the task…" else "Message ${ui.model}",
-                            style = GoType.Body.copy(color = GoColors.TextFaint),
-                        )
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
-                        unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
-                    ),
-                    maxLines = 5,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                )
-                Spacer(Modifier.width(4.dp))
-                if (streaming) {
-                    FilledIconButton(
-                        onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); vm.stop() },
-                        modifier = Modifier.size(42.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = GoColors.SurfaceHigh),
-                    ) { Icon(Icons.Default.Stop, "stop", tint = GoColors.Error, modifier = Modifier.size(18.dp)) }
-                } else {
-                    FilledIconButton(
-                        onClick = {
-                            if (input.isNotBlank() || attachments.isNotEmpty()) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                vm.send(input, attachments)
-                                input = ""; attachments = emptyList(); keyboard?.hide()
+                Row(Modifier.padding(4.dp), verticalAlignment = Alignment.Bottom) {
+                    Box {
+                        IconButton(onClick = { addMenu = true }) {
+                            Icon(Icons.Default.Add, "Attach or switch mode", tint = GoColors.TextDim, modifier = Modifier.size(22.dp))
+                        }
+                        DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Attach file") },
+                                leadingIcon = { Icon(Icons.Default.AttachFile, null) },
+                                onClick = { addMenu = false; filePicker.launch(arrayOf("text/*", "application/json", "application/xml", "*/*")) },
+                            )
+                            if (modelVision) {
+                                DropdownMenuItem(
+                                    text = { Text("Attach image") },
+                                    leadingIcon = { Icon(Icons.Default.Image, null) },
+                                    onClick = { addMenu = false; imagePicker.launch("image/*") },
+                                )
                             }
+                            HorizontalDivider(color = GoColors.Line)
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text("Agent mode")
+                                        Text("Plan, run steps, verify", style = GoType.Caption)
+                                    }
+                                },
+                                leadingIcon = { Icon(Icons.Default.Checklist, null) },
+                                trailingIcon = {
+                                    Switch(
+                                        checked = ui.agentMode, onCheckedChange = null,
+                                        modifier = Modifier.scale(0.8f),
+                                        colors = SwitchDefaults.colors(checkedTrackColor = GoColors.Accent, checkedThumbColor = GoColors.OnAccent),
+                                    )
+                                },
+                                onClick = { addMenu = false; vm.setAgentMode(!ui.agentMode) },
+                            )
+                        }
+                    }
+                    TextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        modifier = Modifier.weight(1f).focusRequester(composerFocus),
+                        placeholder = {
+                            Text(
+                                if (ui.agentMode) "Describe the task" else "Message",
+                                style = GoType.Body.copy(color = GoColors.TextFaint),
+                            )
                         },
-                        enabled = input.isNotBlank() || attachments.isNotEmpty(),
-                        modifier = Modifier.size(42.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = GoColors.Accent,
-                            disabledContainerColor = GoColors.SurfaceHigh,
+                        textStyle = GoType.Body,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                            unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                            disabledContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                            focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                            unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                            cursorColor = GoColors.Accent,
                         ),
-                    ) {
-                        Icon(
-                            Icons.Default.ArrowUpward, "send",
-                            tint = if (input.isNotBlank() || attachments.isNotEmpty()) GoColors.Bg else GoColors.TextFaint,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        maxLines = 6,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Default,
+                            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences,
+                        ),
+                    )
+                    Box(Modifier.padding(bottom = 6.dp, end = 4.dp)) {
+                        if (streaming) {
+                            FilledIconButton(
+                                onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); vm.stop() },
+                                modifier = Modifier.size(40.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(containerColor = GoColors.SurfaceTop),
+                            ) { Icon(Icons.Default.Stop, "Stop reply", tint = GoColors.Text, modifier = Modifier.size(18.dp)) }
+                        } else {
+                            FilledIconButton(
+                                onClick = {
+                                    if (canSend) {
+                                        vm.send(input, attachments)
+                                        input = ""; attachments = emptyList(); followBottom = true
+                                    }
+                                },
+                                enabled = canSend,
+                                modifier = Modifier.size(40.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = GoColors.Accent,
+                                    contentColor = GoColors.OnAccent,
+                                    disabledContainerColor = GoColors.SurfaceHigh,
+                                    disabledContentColor = GoColors.TextFaint,
+                                ),
+                            ) { Icon(Icons.Default.ArrowUpward, "Send", modifier = Modifier.size(20.dp)) }
+                        }
                     }
                 }
             }
@@ -583,7 +654,8 @@ fun ChatScreen(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .imePadding()
-            .padding(bottom = 76.dp, start = 16.dp, end = 16.dp),
+            .navigationBarsPadding()
+            .padding(bottom = 84.dp, start = 16.dp, end = 16.dp),
     ) { data ->
         Snackbar(
             data,
@@ -597,55 +669,74 @@ fun ChatScreen(
 
     // ── model picker ─────────────────────────────────────────────
     if (modelSheet) {
-        ModalBottomSheet(onDismissRequest = { modelSheet = false; regenTarget = null }, containerColor = GoColors.Surface) {
-            Column(Modifier.padding(bottom = 24.dp)) {
-                Text(
-                    if (regenTarget != null) "Retry with another model" else "Models",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        ModalBottomSheet(
+            onDismissRequest = { modelSheet = false; regenTarget = null },
+            containerColor = GoColors.Surface,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = GoColors.LineStrong) },
+        ) {
+            Column(Modifier.padding(bottom = 16.dp)) {
+                GoSheetHeader(
+                    if (regenTarget != null) "Retry with another model" else "Choose a model",
+                    if (regenTarget != null) "The reply is generated again with the model you pick." else null,
                 )
                 var q by remember(modelSheet) { mutableStateOf("") }
-                OutlinedTextField(
+                GoField(
                     value = q,
                     onValueChange = { q = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    placeholder = { Text("Search ${ui.models.size} models", style = GoType.BodyDim.copy(color = GoColors.TextFaint)) },
-                    leadingIcon = { Icon(Icons.Default.Search, null, tint = GoColors.TextFaint, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    placeholder = "Search ${ui.models.size} models",
+                    textStyle = GoType.BodyDim.copy(color = GoColors.Text),
+                    leading = { Icon(Icons.Default.Search, null, modifier = Modifier.size(20.dp)) },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = GoColors.Accent.copy(alpha = 0.5f),
-                        unfocusedBorderColor = GoColors.Line,
-                    ),
                 )
-                Spacer(Modifier.height(8.dp))
                 val groups = ui.models
                     .filter { q.isBlank() || it.id.contains(q.trim(), ignoreCase = true) }
                     .groupBy { it.id.substringBefore('-') }
-                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                if (groups.isEmpty()) {
+                    Text(
+                        if (ui.models.isEmpty()) "No models loaded yet. Check your connection and refresh in Settings."
+                        else "No model matches \u201c${q.trim()}\u201d.",
+                        style = GoType.BodySmall,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                    )
+                }
+                LazyColumn(Modifier.heightIn(max = 440.dp)) {
                     groups.forEach { (family, models) ->
-                        item {
+                        item(key = "h-$family") {
                             Text(
-                                family.uppercase(), style = MaterialTheme.typography.labelSmall,
-                                color = GoColors.TextFaint,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                                family.uppercase(), style = GoType.Overline,
+                                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 14.dp, bottom = 4.dp),
                             )
                         }
-                        items(models) { m ->
+                        items(models, key = { it.id }) { m ->
+                            val selected = m.id == ui.model
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    .padding(horizontal = 8.dp)
+                                    .clip(RoundedCornerShape(GoShape.M))
+                                    .background(if (selected) GoColors.SurfaceHigh else GoColors.Surface)
+                                    .clickable(role = Role.Button) {
                                         regenTarget?.let { vm.regenerate(it.id, m.id) } ?: vm.selectModel(m.id)
                                         regenTarget = null; modelSheet = false
                                     }
-                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(m.id, style = GoType.Mono, modifier = Modifier.weight(1f))
-                                if (m.vision) Text("vision", style = MaterialTheme.typography.labelSmall, color = GoColors.TextFaint)
-                                if (m.id == ui.model) Icon(Icons.Default.Check, null, tint = GoColors.Accent, modifier = Modifier.size(16.dp))
+                                Text(m.id, style = GoType.Mono, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (m.vision) {
+                                    Text(
+                                        "Images", style = GoType.CaptionStrong,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(GoShape.Xs))
+                                            .background(GoColors.SurfaceTop)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (selected) {
+                                    Spacer(Modifier.width(10.dp))
+                                    Icon(Icons.Default.Check, "Selected", tint = GoColors.Accent, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -658,78 +749,112 @@ fun ChatScreen(
     if (actionsFor != null) {
         val m = actionsFor!!
         val clipboard = LocalClipboardManager.current
-        ModalBottomSheet(onDismissRequest = { actionsFor = null }, containerColor = GoColors.Surface) {
-            Column(Modifier.padding(bottom = 28.dp)) {
-                ActionItem(Icons.Default.ContentCopy, "Copy text") {
+        val isUserMsg = m.role == "user"
+        ModalBottomSheet(
+            onDismissRequest = { actionsFor = null },
+            containerColor = GoColors.Surface,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = GoColors.LineStrong) },
+        ) {
+            Column(Modifier.padding(bottom = 24.dp)) {
+                GoSheetHeader(
+                    if (isUserMsg) "Your message" else m.model.ifBlank { "Reply" },
+                    m.content.lineSequence()
+                        .map { it.trim().trimStart('#', '>', '-', '*', ' ').replace("`", "").replace("**", "") }
+                        .firstOrNull { it.isNotBlank() && !it.startsWith("```") }?.take(120),
+                )
+                GoSheetAction(Icons.Default.ContentCopy, "Copy") {
                     clipboard.setText(AnnotatedString(m.content)); actionsFor = null; toast("Copied")
                 }
-                ActionItem(Icons.Default.Share, "Share") {
+                GoSheetAction(Icons.Default.Share, "Share") {
                     val send = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"; putExtra(Intent.EXTRA_TEXT, m.content)
                     }
                     ctx.startActivity(Intent.createChooser(send, "Share")); actionsFor = null
                 }
-                ActionItem(Icons.Default.FormatQuote, "Quote") {
+                GoSheetAction(Icons.Default.FormatQuote, "Quote in reply") {
                     val excerpt = m.content.trim().lines().take(4).joinToString("\n").take(280)
                     input = "> " + excerpt.replace("\n", "\n> ") + "\n\n" + input
                     actionsFor = null
                     scope.launch { delay(80); composerFocus.requestFocus(); keyboard?.show() }
                 }
-                if (m.status == "DONE") {
-                    ActionItem(Icons.Default.CallSplit, "Fork from here") {
-                        vm.forkFrom(m.id); actionsFor = null
-                    }
-                }
-                if (m.role == "user") {
-                    ActionItem(Icons.Default.Edit, "Edit & resend") {
+                if (isUserMsg && !streaming) {
+                    GoSheetAction(Icons.Default.Edit, "Edit and resend") {
                         editing = m; editText = m.content; actionsFor = null
                     }
                 }
-                if (m.role == "assistant") {
-                    ActionItem(Icons.Default.Refresh, "Regenerate") {
+                if (!isUserMsg && !streaming) {
+                    GoSheetAction(Icons.Default.Refresh, "Regenerate") {
                         vm.regenerate(m.id); actionsFor = null
                     }
-                    ActionItem(Icons.Default.Tune, "Try another model") {
+                    GoSheetAction(Icons.Default.SwapHoriz, "Retry with another model") {
                         regenTarget = m; modelSheet = true; actionsFor = null
                     }
                 }
-                ActionItem(Icons.Default.Delete, "Delete from here", GoColors.Error) {
-                    vm.deleteFromHere(m.id); actionsFor = null
+                if (m.status == "DONE") {
+                    GoSheetAction(Icons.Default.CallSplit, "Branch into a new chat") {
+                        vm.forkFrom(m.id); actionsFor = null
+                    }
+                }
+                if (!streaming) {
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp), color = GoColors.Line)
+                    GoSheetAction(Icons.Default.Delete, "Delete this and everything after", GoColors.Error) {
+                        vm.deleteFromHere(m.id); actionsFor = null
+                    }
                 }
             }
         }
     }
 
-    if (editing != null) {
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            confirmButton = {
-                TextButton(onClick = { vm.editAndResend(editing!!.id, editText); editing = null }) {
-                    Text("Resend", color = GoColors.Accent)
-                }
+    editing?.let { e ->
+        GoDialog(
+            title = "Edit message",
+            message = "Replies after this message are replaced.",
+            onDismiss = { editing = null },
+            actions = {
+                TextButton(onClick = { editing = null }) { Text("Cancel", color = GoColors.TextDim) }
+                TextButton(
+                    onClick = { vm.editAndResend(e.id, editText); editing = null },
+                    enabled = editText.isNotBlank() && !streaming,
+                ) { Text("Resend", color = if (editText.isNotBlank()) GoColors.Accent else GoColors.TextFaint) }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } },
-            text = {
-                OutlinedTextField(
-                    value = editText,
-                    onValueChange = { editText = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 3,
-                )
-            },
-        )
+        ) {
+            GoField(
+                value = editText,
+                onValueChange = { editText = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 3, maxLines = 10,
+                textStyle = GoType.BodyDim.copy(color = GoColors.Text),
+            )
+        }
     }
 }
 
 @Composable
-private fun ActionItem(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: androidx.compose.ui.graphics.Color = GoColors.Text, onClick: () -> Unit) {
+private fun ComposerChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    accent: Boolean,
+    removeLabel: String,
+    onRemove: () -> Unit,
+) {
+    val fg = if (accent) GoColors.Accent else GoColors.TextDim
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 22.dp, vertical = 14.dp),
+        Modifier
+            .clip(RoundedCornerShape(GoShape.S))
+            .background(if (accent) GoColors.AccentSoft else GoColors.SurfaceHigh)
+            .padding(start = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(14.dp))
-        Text(label, style = GoType.TitleSmall.copy(color = tint))
+        Icon(icon, null, tint = fg, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = GoType.CaptionStrong.copy(color = fg, fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+        Box(
+            Modifier
+                .size(32.dp)
+                .clickable(role = Role.Button, onClickLabel = removeLabel, onClick = onRemove)
+                .semantics { contentDescription = removeLabel },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Default.Close, null, tint = fg, modifier = Modifier.size(14.dp)) }
     }
 }
 
@@ -783,24 +908,11 @@ private fun MessageRow(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Column(
                     Modifier
-                        .widthIn(max = 330.dp)
-                        .clip(
-                            RoundedCornerShape(
-                                topStart = 16.dp, topEnd = 16.dp,
-                                bottomStart = 16.dp, bottomEnd = 4.dp,
-                            )
-                        )
+                        .padding(start = 48.dp)
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
                         .background(GoColors.UserBubble)
-                        .border(
-                            1.dp, GoColors.Line,
-                            RoundedCornerShape(
-                                topStart = 16.dp, topEnd = 16.dp,
-                                bottomStart = 16.dp, bottomEnd = 4.dp,
-                            )
-                        )
-                        .combinedClickable(onClick = {}, onLongClick = onActions)
-                        .semantics { contentDescription = "Your message" }
-                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                        .combinedClickable(onClick = {}, onLongClickLabel = "Message options", onLongClick = onActions)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     val atts = remember(m.attachmentsJson) {
                         runCatching {
@@ -808,39 +920,41 @@ private fun MessageRow(
                         }.getOrDefault(emptyList())
                     }
                     atts.forEach { a ->
-                        val image = remember(a.imageBase64) {
-                            a.imageBase64?.let { raw ->
-                                runCatching {
-                                    val bytes = android.util.Base64.decode(raw.substringAfter(','), android.util.Base64.DEFAULT)
-                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                }.getOrNull()
+                        val image by produceState<Bitmap?>(null, a.imageBase64) {
+                            value = a.imageBase64?.let { raw ->
+                                withContext(Dispatchers.Default) {
+                                    runCatching {
+                                        val bytes = Base64.decode(raw.substringAfter(','), Base64.DEFAULT)
+                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                    }.getOrNull()
+                                }
                             }
                         }
-                        if (image != null) {
+                        val bmp = image
+                        if (bmp != null) {
                             androidx.compose.foundation.Image(
-                                bitmap = image.asImageBitmap(),
+                                bitmap = bmp.asImageBitmap(),
                                 contentDescription = a.name,
                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                 modifier = Modifier
                                     .padding(bottom = 6.dp)
-                                    .sizeIn(maxWidth = 220.dp, maxHeight = 260.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(1.dp, GoColors.Line, RoundedCornerShape(10.dp))
-                                    .clickable { viewingImage = image to a.name },
+                                    .sizeIn(maxWidth = 240.dp, maxHeight = 280.dp)
+                                    .clip(RoundedCornerShape(GoShape.M))
+                                    .clickable { viewingImage = bmp to a.name },
                             )
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
                                 Icon(
                                     if (a.imageBase64 != null) Icons.Default.Image else Icons.Default.Description,
-                                    null, tint = GoColors.Accent, modifier = Modifier.size(13.dp),
+                                    null, tint = GoColors.TextDim, modifier = Modifier.size(15.dp),
                                 )
-                                Spacer(Modifier.width(5.dp))
-                                Text(a.name, style = GoType.MonoDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.width(6.dp))
+                                Text(a.name, style = GoType.CaptionStrong.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                     if (m.content.isNotBlank()) {
-                        Text(m.content, style = MaterialTheme.typography.bodyLarge)
+                        SelectionContainer { Text(m.content, style = GoType.Body) }
                     }
                 }
             }
@@ -849,12 +963,9 @@ private fun MessageRow(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .combinedClickable(onClick = {}, onLongClick = onActions)
-                    .semantics {
-                        liveRegion = LiveRegionMode.Polite
-                        contentDescription = "Assistant reply"
-                    }
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    .combinedClickable(onClick = {}, onLongClickLabel = "Reply options", onLongClick = onActions)
+                    .semantics { if (isStreaming) liveRegion = LiveRegionMode.Polite }
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
                 if (task != null) {
                     if (task.status != AgentTaskStatus.DONE.name) {
@@ -872,11 +983,23 @@ private fun MessageRow(
                 when (m.status) {
                     "ERROR" -> {
                         if (task == null || task.status != AgentTaskStatus.FAILED.name) {
-                            Text(
-                                if (m.content.isBlank()) "Couldn't get a reply." else m.content,
-                                color = GoColors.Error, style = MaterialTheme.typography.bodyMedium,
-                            )
-                            RetryChip("failed — tap to retry", onRetry)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(GoShape.M))
+                                    .background(GoColors.ErrorSoft)
+                                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Default.ErrorOutline, null, tint = GoColors.Error, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    if (m.content.isBlank()) "Couldn't get a reply." else m.content,
+                                    style = GoType.BodySmall.copy(color = GoColors.Text),
+                                    modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                                )
+                                TextButton(onClick = onRetry) { Text("Retry", color = GoColors.Error) }
+                            }
                         }
                     }
                     else -> {
@@ -884,12 +1007,12 @@ private fun MessageRow(
                         val showText = text.isNotBlank() &&
                             (task == null || task.phase == AgentPhase.REPORT.name || task.status == AgentTaskStatus.DONE.name)
                         if (showText) MarkdownText(text, onCopied = { onCopied() })
-                        if (m.status == "INTERRUPTED") RetryChip("stopped — tap to retry", onRetry)
+                        if (m.status == "INTERRUPTED") RetryChip("Stopped. Retry", onRetry)
                     }
                 }
                 if (!isStreaming && m.status != "ERROR" && m.content.isNotBlank()) {
                     Row(
-                        Modifier.padding(top = 2.dp),
+                        Modifier.offset(x = (-12).dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         MetaAction(Icons.Default.ContentCopy, "Copy reply") {
@@ -897,31 +1020,18 @@ private fun MessageRow(
                         }
                         MetaAction(Icons.Default.Refresh, "Regenerate", onRetry)
                         MetaAction(Icons.Default.MoreHoriz, "More actions", onActions)
-                        Spacer(Modifier.width(6.dp))
                         Text(
                             buildString {
                                 append(formatStamp(m.createdAt))
-                                if (m.tokensOut > 0) append("  ·  ${m.tokensOut} tok")
-                                if (m.latencyMs > 0) append("  ·  ${"%.1f".format(m.latencyMs / 1000f)}s")
+                                if (m.tokensOut > 0) append(" · ${m.tokensOut} tokens")
+                                if (m.latencyMs > 0) append(" · ${"%.1f".format(m.latencyMs / 1000f)}s")
                             },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = GoColors.TextFaint,
+                            style = GoType.Caption,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-            }
-        }
-        if (isUser) {
-            Row(
-                Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Spacer(Modifier.weight(1f))
-                Text(
-                    formatStamp(m.createdAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = GoColors.TextFaint,
-                )
             }
         }
     }
@@ -932,16 +1042,15 @@ private fun RetryChip(label: String, onRetry: () -> Unit) {
     Row(
         Modifier
             .padding(top = 8.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(GoColors.SurfaceHigh)
-            .clickable(onClick = onRetry)
-            .semantics { role = Role.Button }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .clip(RoundedCornerShape(GoShape.Pill))
+            .background(GoColors.Surface)
+            .clickable(role = Role.Button, onClick = onRetry)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Default.Refresh, null, tint = GoColors.Accent, modifier = Modifier.size(12.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(label, style = GoType.Caption.copy(color = GoColors.Accent))
+        Icon(Icons.Default.Refresh, null, tint = GoColors.TextDim, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = GoType.Label.copy(fontSize = 13.sp, color = GoColors.TextDim))
     }
 }
 
@@ -951,11 +1060,8 @@ private fun MetaAction(
     label: String,
     onClick: () -> Unit,
 ) {
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier.minimumInteractiveComponentSize().size(30.dp),
-    ) {
-        Icon(icon, label, tint = GoColors.TextFaint, modifier = Modifier.size(15.dp))
+    IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
+        Icon(icon, label, tint = GoColors.TextFaint, modifier = Modifier.size(17.dp))
     }
 }
 
@@ -972,37 +1078,56 @@ private fun ThinkingDots() {
                 ),
                 label = "d$i",
             )
-            Box(Modifier.size(6.dp).alpha(alpha).background(GoColors.Accent, CircleShape))
+            Box(Modifier.size(7.dp).alpha(alpha).background(GoColors.TextDim, CircleShape))
         }
     }
 }
 
 @Composable
-private fun EmptyState(onSuggest: (String) -> Unit) {
+private fun EmptyState(model: String, onPickModel: () -> Unit, onStarter: (String) -> Unit) {
+    // bottom-anchored near the composer, scrollable when the keyboard leaves little room
+    BoxWithConstraints(Modifier.fillMaxSize()) {
     Column(
-        Modifier.fillMaxSize().padding(28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .heightIn(min = maxHeight)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.Bottom,
     ) {
-        Text(">_", style = GoType.Mark.copy(fontSize = 34.sp))
-        Spacer(Modifier.height(12.dp))
-        Text("Ask anything.", style = MaterialTheme.typography.titleMedium)
-        Text("Real answers, streamed.", style = MaterialTheme.typography.bodyMedium, color = GoColors.TextDim)
-        Spacer(Modifier.height(24.dp))
-        SUGGESTIONS.forEach { s ->
-            Surface(
-                onClick = { onSuggest(s) },
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = GoColors.Surface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, GoColors.Line),
-            ) {
-                Text(
-                    s, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    style = MaterialTheme.typography.bodyMedium, color = GoColors.TextDim,
-                )
+        Text("Model", style = GoType.Overline, modifier = Modifier.padding(start = 4.dp))
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(GoShape.Pill))
+                .background(GoColors.Surface)
+                .clickable(role = Role.Button, onClickLabel = "Change model", onClick = onPickModel)
+                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(model.ifBlank { "Choose a model" }, style = GoType.Mono)
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Default.KeyboardArrowDown, null, tint = GoColors.TextDim, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.height(28.dp))
+        Text("Start with", style = GoType.Overline, modifier = Modifier.padding(start = 4.dp))
+        Spacer(Modifier.height(8.dp))
+        Column(Modifier.clip(RoundedCornerShape(GoShape.L)).background(GoColors.Surface)) {
+            STARTERS.forEachIndexed { i, s ->
+                if (i > 0) HorizontalDivider(Modifier.padding(start = 16.dp), color = GoColors.Line)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button) { onStarter(s) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(s.trim().removeSuffix(":"), style = GoType.Label.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal), modifier = Modifier.weight(1f))
+                    Icon(Icons.Default.NorthEast, null, tint = GoColors.TextFaint, modifier = Modifier.size(16.dp))
+                }
             }
         }
+    }
     }
 }
 
@@ -1021,9 +1146,9 @@ private fun DaySeparator(label: String) {
         Modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        HorizontalDivider(Modifier.weight(1f), color = GoColors.Line)
-        Text(label, style = GoType.Caption.copy(color = GoColors.TextFaint), modifier = Modifier.padding(horizontal = 10.dp))
-        HorizontalDivider(Modifier.weight(1f), color = GoColors.Line)
+        Spacer(Modifier.weight(1f))
+        Text(label, style = GoType.CaptionStrong.copy(color = GoColors.TextFaint), modifier = Modifier.padding(vertical = 6.dp))
+        Spacer(Modifier.weight(1f))
     }
 }
 
@@ -1033,11 +1158,11 @@ private fun dayKey(ts: Long): String = DAY_FMT.format(Date(ts))
 
 private fun dayLabel(key: String): String {
     val now = System.currentTimeMillis()
-    if (key == dayKey(now)) return "today"
-    if (key == dayKey(now - 86_400_000)) return "yesterday"
+    if (key == dayKey(now)) return "Today"
+    if (key == dayKey(now - 86_400_000)) return "Yesterday"
     return runCatching {
         val d = DAY_FMT.parse(key)!!
         val thisYear = SimpleDateFormat("yyyy", Locale.US).format(Date(now))
-        SimpleDateFormat(if (key.take(4) == thisYear) "MMM d" else "MMM d, yyyy", Locale.US).format(d)
+        SimpleDateFormat(if (key.take(4) == thisYear) "EEE, MMM d" else "MMM d, yyyy", Locale.getDefault()).format(d)
     }.getOrDefault(key)
 }

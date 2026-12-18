@@ -12,6 +12,8 @@ import kotlinx.coroutines.launch
 data class UiState(
     val ready: Boolean = false,
     val hasKey: Boolean = false,
+    /** False until the stored key has been read; avoids flashing onboarding on launch. */
+    val keyLoaded: Boolean = false,
     val connecting: Boolean = false,
     val connectError: String? = null,
     val models: List<GoModel> = emptyList(),
@@ -33,6 +35,8 @@ data class UiState(
     val contextTokens: Int = 0,
     val contextDropped: Int = 0,
     val draft: String = "",
+    /** Conversation whose draft is in [draft]; null while it loads. */
+    val draftFor: String? = null,
     val earlierCount: Int = 0,
     val pendingChatSearch: String? = null,
     val gatewayBase: String = "",
@@ -65,7 +69,7 @@ class ChatViewModel(
             sessionId = settings.sessionId()
             apiKey = settings.apiKeyOnce()
             val has = apiKey != null
-            _ui.update { it.copy(hasKey = has) }
+            _ui.update { it.copy(hasKey = has, keyLoaded = true) }
             settings.systemPrompt.collect { p -> _ui.update { s -> s.copy(systemPrompt = p) } }
         }
         viewModelScope.launch { settings.temperature.collect { t -> _ui.update { s -> s.copy(temperature = t) } } }
@@ -78,13 +82,22 @@ class ChatViewModel(
         }
         viewModelScope.launch { settings.model.collect { m -> _ui.update { s -> s.copy(model = m) } } }
         viewModelScope.launch {
+            // last known model list, so the picker works offline before /models answers
+            val cached = settings.modelCacheJson.first()?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+            if (cached.isNotEmpty()) _ui.update { s ->
+                if (s.models.isNotEmpty()) s
+                else s.copy(models = cached.map { GoModel(it, GoCatalog.endpointFor(it), GoCatalog.supportsVision(it)) })
+            }
+        }
+        viewModelScope.launch {
             repo.conversations().collect { list ->
                 _ui.update { s -> s.copy(conversations = list, ready = true) }
             }
         }
         viewModelScope.launch {
             settings.lastChatId.collect { id ->
-                if (id != null && _ui.value.currentId == null) openChat(id)
+                // a deleted chat's id can linger; only reopen chats that still exist
+                if (id != null && _ui.value.currentId == null && repo.conversation(id) != null) openChat(id)
             }
         }
         viewModelScope.launch {
@@ -130,6 +143,7 @@ class ChatViewModel(
             try {
                 val models = api.listModels(key, sessionId)
                 _ui.update { it.copy(models = models) }
+                settings.setModelCache(models.joinToString(",") { m -> m.id })
             } catch (_: Exception) { /* keep cached list */ }
         }
     }
@@ -165,6 +179,10 @@ class ChatViewModel(
     fun setContextLimit(n: Int) = viewModelScope.launch { settings.setContextLimit(n) }
 
     fun newChat() {
+        val s = _ui.value
+        // already on an untouched chat: reuse it rather than stacking another
+        val current = s.conversations.firstOrNull { it.id == s.currentId }
+        if (current != null && s.messages.isEmpty() && s.earlierCount == 0 && !s.sending) return
         viewModelScope.launch {
             val c = repo.createConversation(_ui.value.model)
             openChat(c.id)
@@ -174,7 +192,7 @@ class ChatViewModel(
     fun openChat(id: String, searchQuery: String? = null) {
         messagesJob?.cancel()
         historyWindow.value = HISTORY_PAGE
-        _ui.update { it.copy(currentId = id, messages = emptyList(), streamingText = "", streamingId = null, agentTasks = emptyList(), agentSteps = emptyMap(), draft = "", earlierCount = 0, pendingChatSearch = searchQuery) }
+        _ui.update { it.copy(currentId = id, messages = emptyList(), streamingText = "", streamingId = null, agentTasks = emptyList(), agentSteps = emptyMap(), draft = "", draftFor = null, earlierCount = 0, pendingChatSearch = searchQuery) }
         viewModelScope.launch { settings.setLastChat(id) }
         messagesJob = viewModelScope.launch {
             launch {
@@ -199,14 +217,15 @@ class ChatViewModel(
                     _ui.update { s -> s.copy(agentTasks = tasks, agentSteps = steps) }
                 }
             }
-            repo.conversation(id)?.let { c -> _ui.update { s -> s.copy(draft = c.draft) } }
+            val draft = repo.conversation(id)?.draft.orEmpty()
+            _ui.update { s -> if (s.currentId == id) s.copy(draft = draft, draftFor = id) else s }
         }
     }
 
     fun closeChat() {
         messagesJob?.cancel()
         historyWindow.value = HISTORY_PAGE
-        _ui.update { it.copy(currentId = null, messages = emptyList(), agentTasks = emptyList(), agentSteps = emptyMap(), earlierCount = 0) }
+        _ui.update { it.copy(currentId = null, messages = emptyList(), agentTasks = emptyList(), agentSteps = emptyMap(), earlierCount = 0, draft = "", draftFor = null) }
         viewModelScope.launch { settings.setLastChat(null) }
     }
 
@@ -221,7 +240,7 @@ class ChatViewModel(
 
     fun saveDraft(text: String) {
         val id = _ui.value.currentId ?: return
-        if (text == _ui.value.draft) return
+        if (_ui.value.draftFor != id || text == _ui.value.draft) return
         _ui.update { it.copy(draft = text) }
         viewModelScope.launch { repo.setDraft(id, text) }
     }

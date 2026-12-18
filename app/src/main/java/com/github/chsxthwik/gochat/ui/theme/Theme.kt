@@ -7,6 +7,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 private val scheme = darkColorScheme(
     primary = GoColors.Accent,
@@ -22,6 +23,13 @@ private val scheme = darkColorScheme(
     surfaceVariant = GoColors.SurfaceHigh,
     onSurfaceVariant = GoColors.TextDim,
     surfaceContainerHighest = GoColors.SurfaceTop,
+    surfaceContainerHigh = GoColors.SurfaceHigh,
+    surfaceContainer = GoColors.Surface,
+    surfaceContainerLow = GoColors.Surface,
+    surfaceContainerLowest = GoColors.Bg,
+    inverseSurface = GoColors.SurfaceTop,
+    inverseOnSurface = GoColors.Text,
+    inversePrimary = GoColors.Accent,
     error = GoColors.Error,
     onError = GoColors.Text,
     errorContainer = GoColors.ErrorSoft,
@@ -41,7 +49,7 @@ private val typography = Typography(
     bodyMedium = GoType.BodyDim,
     bodySmall = GoType.BodySmall,
     labelLarge = GoType.Label,
-    labelMedium = GoType.Label,
+    labelMedium = GoType.Label.copy(fontSize = 13.sp, lineHeight = 18.sp),
     labelSmall = GoType.Caption,
 )
 

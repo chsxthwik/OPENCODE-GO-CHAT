@@ -1,126 +1,134 @@
 package com.github.chsxthwik.gochat.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.chsxthwik.gochat.UiState
+import com.github.chsxthwik.gochat.ui.components.GoBrandMark
+import com.github.chsxthwik.gochat.ui.components.GoField
 import com.github.chsxthwik.gochat.ui.theme.GoColors
+import com.github.chsxthwik.gochat.ui.theme.GoShape
 import com.github.chsxthwik.gochat.ui.theme.GoType
 
 @Composable
 fun OnboardingScreen(ui: UiState, onConnect: (String) -> Unit) {
     var key by remember { mutableStateOf("") }
     var reveal by remember { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
+    val canConnect = key.isNotBlank() && !ui.connecting
 
     Column(
-        Modifier.fillMaxSize().background(GoColors.Bg).padding(28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        Modifier
+            .fillMaxSize()
+            .background(GoColors.Bg)
+            .systemBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 32.dp),
     ) {
-        // GoChat mark
-        Box(
-            Modifier
-                .size(72.dp)
-                .background(GoColors.Surface, RoundedCornerShape(20.dp))
-                .border(1.dp, GoColors.Line, RoundedCornerShape(20.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(">_", style = GoType.Mark)
-        }
-        Spacer(Modifier.height(20.dp))
-        Text("GoChat", style = GoType.Display)
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(48.dp))
+        GoBrandMark(52.dp)
+        Spacer(Modifier.height(28.dp))
+        Text("Welcome to GoChat", style = GoType.Display)
+        Spacer(Modifier.height(10.dp))
         Text(
-            "Chat with every OpenCode Go model.\nOne key, on-device only.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = GoColors.TextDim,
-            textAlign = TextAlign.Center,
+            "Chat with the OpenCode Go models from your phone. Connect once with your API key.",
+            style = GoType.BodyDim,
         )
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(36.dp))
 
-        OutlinedTextField(
+        Text("API key", style = GoType.CaptionStrong)
+        Spacer(Modifier.height(8.dp))
+        GoField(
             value = key,
             onValueChange = { key = it },
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Paste your Go API key", style = GoType.Mono.copy(color = GoColors.TextFaint)) },
-            leadingIcon = { Icon(Icons.Default.Key, null, tint = GoColors.TextDim) },
-            trailingIcon = {
+            placeholder = "Paste your key",
+            textStyle = GoType.Mono,
+            singleLine = true,
+            isError = ui.connectError != null,
+            trailing = {
                 IconButton(onClick = { reveal = !reveal }) {
                     Icon(
                         if (reveal) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        if (reveal) "Hide key" else "Show key", tint = GoColors.TextDim,
+                        if (reveal) "Hide key" else "Show key",
                     )
                 }
             },
             visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = GoColors.Accent,
-                unfocusedBorderColor = GoColors.Line,
-                cursorColor = GoColors.Accent,
-            ),
             keyboardOptions = KeyboardOptions(
                 imeAction = ImeAction.Done,
                 keyboardType = KeyboardType.Password,
                 autoCorrectEnabled = false,
             ),
-            isError = ui.connectError != null,
-            keyboardActions = KeyboardActions(onDone = { onConnect(key) }),
+            keyboardActions = KeyboardActions(onDone = { if (canConnect) onConnect(key) }),
         )
 
         ui.connectError?.let {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
-                it, color = GoColors.Error, style = MaterialTheme.typography.bodyMedium,
+                it, style = GoType.BodySmall.copy(color = GoColors.Error),
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(16.dp))
         Button(
             onClick = { onConnect(key) },
-            enabled = key.isNotBlank() && !ui.connecting,
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = GoColors.Accent, contentColor = GoColors.OnAccent),
+            enabled = canConnect,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(GoShape.M),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = GoColors.Accent, contentColor = GoColors.OnAccent,
+                disabledContainerColor = GoColors.SurfaceHigh,
+                disabledContentColor = if (ui.connecting) GoColors.Accent else GoColors.TextFaint,
+            ),
         ) {
-            if (ui.connecting) CircularProgressIndicator(Modifier.size(20.dp), color = GoColors.OnAccent, strokeWidth = 2.dp)
-            else Text("Connect", style = GoType.TitleSmall.copy(color = GoColors.OnAccent))
+            if (ui.connecting) CircularProgressIndicator(Modifier.size(20.dp), color = GoColors.Accent, strokeWidth = 2.dp)
+            else Text("Connect", style = GoType.Label.copy(fontSize = 16.sp, color = LocalContentColor.current))
         }
 
-        Spacer(Modifier.height(16.dp))
-        Text(
-            "opencode.ai/zen → subscribe to Go → copy key",
-            style = MaterialTheme.typography.labelSmall,
-            color = GoColors.TextFaint,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "key stays encrypted on this device",
-            style = MaterialTheme.typography.labelSmall,
-            color = GoColors.TextFaint,
-        )
+        Spacer(Modifier.height(8.dp))
+        TextButton(
+            onClick = { uriHandler.openUri("https://opencode.ai/zen") },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Get an API key", style = GoType.Label.copy(color = GoColors.TextDim))
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = GoColors.TextFaint, modifier = Modifier.size(14.dp))
+        }
+
+        Spacer(Modifier.height(40.dp))
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(Icons.Default.Lock, null, tint = GoColors.TextFaint, modifier = Modifier.padding(top = 1.dp).size(14.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Your key is encrypted with the Android Keystore and only sent to the gateway. Chats stay on this device.",
+                style = GoType.Caption,
+            )
+        }
     }
 }

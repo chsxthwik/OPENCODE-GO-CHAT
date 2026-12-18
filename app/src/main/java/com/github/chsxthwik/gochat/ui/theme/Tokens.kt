@@ -5,76 +5,79 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 
 /**
- * GoChat design tokens. Dark-only palette. Colors, type styles, spacing and
- * corner radii used by the UI are defined here.
+ * GoChat design tokens. Dark-only. Depth comes from stepped neutral surfaces,
+ * not outlines; amber is reserved for the primary action and active state.
  */
 object GoColors {
-    // surfaces — deepest to most raised
-    val Bg = Color(0xFF0A0A0E)          // app canvas
-    val Surface = Color(0xFF121218)     // cards, sheets, bubbles
-    val SurfaceHigh = Color(0xFF1A1A22) // pressed/raised elements, chips
-    val SurfaceTop = Color(0xFF21212C)  // user bubble, hover
+    // surfaces, deepest to most raised
+    val Bg = Color(0xFF0E0E10)          // app canvas
+    val Surface = Color(0xFF17171A)     // sheets, composer, drawer rows
+    val SurfaceHigh = Color(0xFF212125) // fields, user bubble, chips
+    val SurfaceTop = Color(0xFF2B2B30)  // pressed / raised on raised
 
-    // hairlines
-    val Line = Color(0x14FFFFFF)        // borders, dividers
-    val LineStrong = Color(0x29FFFFFF)  // visible separators
+    // hairlines, used sparingly (code blocks, tables, dividers)
+    val Line = Color(0x14FFFFFF)
+    val LineStrong = Color(0x24FFFFFF)
 
     // text
-    val Text = Color(0xFFE8E8ED)        // primary
-    val TextDim = Color(0xFF9D9DA9)     // secondary, metadata
-    val TextFaint = Color(0xFF6B6B7A)   // captions, placeholders
+    val Text = Color(0xFFEDEDEF)
+    val TextDim = Color(0xFFA0A0A8)
+    val TextFaint = Color(0xFF6C6C75)
 
-    // accent — GoChat amber
-    val Accent = Color(0xFFF5A524)
-    val AccentSoft = Color(0x24F5A524)  // tinted background for active states
-    val OnAccent = Color(0xFF171003)
+    // accent
+    val Accent = Color(0xFFF0A63A)
+    val AccentSoft = Color(0x1FF0A63A)
+    val OnAccent = Color(0xFF1C1305)
 
     // semantic
-    val Error = Color(0xFFE5484D)
-    val ErrorSoft = Color(0x20E5484D)
-    val Warn = Color(0xFFE8B93E)
-    val WarnSoft = Color(0x1FE8B93E)
+    val Error = Color(0xFFEF5B5B)
+    val ErrorSoft = Color(0x1FEF5B5B)
+    val Warn = Color(0xFFE3B341)
+    val WarnSoft = Color(0x1AE3B341)
     val Ok = Color(0xFF4CC38A)
-    val Info = Color(0xFF5B9BEE)
+    val Info = Color(0xFF6AA6F8)
 
     // code
-    val CodeBg = Color(0xFF0D0D13)
-    val CodeText = Color(0xFFD5D5DE)
+    val CodeBg = Color(0xFF141417)
+    val CodeText = Color(0xFFD6D6DE)
 
     // message roles
-    val UserBubble = Color(0xFF1E1E2A)
+    val UserBubble = SurfaceHigh
 }
 
-/** Type scale — body text uses the product sans, labels/metadata use mono. */
+/** Type scale. Sans for interface text; mono only for code and model ids. */
 object GoType {
     private val sans = FontFamily.SansSerif
     private val mono = FontFamily.Monospace
 
-    val Display = TextStyle(fontFamily = sans, fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 32.sp, color = GoColors.Text)
-    val Headline = TextStyle(fontFamily = sans, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp, color = GoColors.Text)
+    val Display = TextStyle(fontFamily = sans, fontWeight = FontWeight.SemiBold, fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = (-0.02).em, color = GoColors.Text)
+    val Headline = TextStyle(fontFamily = sans, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp, letterSpacing = (-0.01).em, color = GoColors.Text)
     val Title = TextStyle(fontFamily = sans, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp, color = GoColors.Text)
-    val TitleSmall = TextStyle(fontFamily = sans, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 19.sp, color = GoColors.Text)
+    val TitleSmall = TextStyle(fontFamily = sans, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp, color = GoColors.Text)
 
-    val Body = TextStyle(fontFamily = sans, fontSize = 15.5.sp, lineHeight = 23.sp, color = GoColors.Text)
-    val BodyDim = TextStyle(fontFamily = sans, fontSize = 14.sp, lineHeight = 20.sp, color = GoColors.TextDim)
+    val Body = TextStyle(fontFamily = sans, fontSize = 16.sp, lineHeight = 24.sp, color = GoColors.Text)
+    val BodyDim = TextStyle(fontFamily = sans, fontSize = 15.sp, lineHeight = 21.sp, color = GoColors.TextDim)
     val BodySmall = TextStyle(fontFamily = sans, fontSize = 13.sp, lineHeight = 18.sp, color = GoColors.TextDim)
 
-    val Label = TextStyle(fontFamily = mono, fontSize = 12.sp, lineHeight = 16.sp, color = GoColors.TextDim)
-    val LabelStrong = TextStyle(fontFamily = mono, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, lineHeight = 15.sp, color = GoColors.Accent)
-    val Caption = TextStyle(fontFamily = mono, fontSize = 11.sp, lineHeight = 15.sp, color = GoColors.TextFaint)
-    val CaptionStrong = TextStyle(fontFamily = mono, fontWeight = FontWeight.Medium, fontSize = 10.sp, lineHeight = 14.sp, color = GoColors.TextDim)
+    // labels and meta: sans, tabular figures so times and counts don't jitter
+    val Label = TextStyle(fontFamily = sans, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, color = GoColors.Text)
+    val LabelStrong = TextStyle(fontFamily = sans, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 18.sp, color = GoColors.Accent)
+    val Caption = TextStyle(fontFamily = sans, fontSize = 12.sp, lineHeight = 16.sp, fontFeatureSettings = "tnum", color = GoColors.TextFaint)
+    val CaptionStrong = TextStyle(fontFamily = sans, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp, fontFeatureSettings = "tnum", color = GoColors.TextDim)
+    val Overline = TextStyle(fontFamily = sans, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.04.em, color = GoColors.TextFaint)
 
-    val Mono = TextStyle(fontFamily = mono, fontSize = 13.5.sp, lineHeight = 20.sp, color = GoColors.Text)
-    val MonoDim = TextStyle(fontFamily = mono, fontSize = 12.sp, lineHeight = 17.sp, color = GoColors.TextDim)
-    val MonoAccent = TextStyle(fontFamily = mono, fontSize = 13.5.sp, lineHeight = 20.sp, color = GoColors.Accent)
-    val Code = TextStyle(fontFamily = mono, fontSize = 13.sp, lineHeight = 19.sp, color = GoColors.CodeText)
-    val Mark = TextStyle(fontFamily = mono, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = GoColors.Accent)
+    val Mono = TextStyle(fontFamily = mono, fontSize = 14.sp, lineHeight = 20.sp, color = GoColors.Text)
+    val MonoDim = TextStyle(fontFamily = mono, fontSize = 12.5.sp, lineHeight = 17.sp, color = GoColors.TextDim)
+    val MonoAccent = TextStyle(fontFamily = mono, fontSize = 14.sp, lineHeight = 20.sp, color = GoColors.Accent)
+    val Code = TextStyle(fontFamily = mono, fontSize = 13.sp, lineHeight = 20.sp, color = GoColors.CodeText)
+    val Mark = TextStyle(fontFamily = mono, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = GoColors.Accent)
 }
 
-/** Spacing grid — pick the nearest step instead of inventing a value. */
+/** Spacing grid; pick the nearest step instead of inventing a value. */
 object GoSpace {
     val Xxs = 2.dp
     val Xs = 4.dp
@@ -87,12 +90,12 @@ object GoSpace {
     val Huge = 36.dp
 }
 
-/** Corner radii — flat-ish terminal aesthetic, rounded where it earns it. */
+/** Corner radii. */
 object GoShape {
-    val Xs = 4.dp   // tiny chips, tags
-    val S = 8.dp    // small buttons, summary strip
-    val M = 12.dp   // cards, inputs, timeline
-    val L = 14.dp   // text fields, big buttons
-    val Xl = 18.dp  // user bubble
+    val Xs = 6.dp   // tags, inline chips
+    val S = 10.dp   // small buttons
+    val M = 14.dp   // fields, cards, code
+    val L = 18.dp   // grouped settings, dialogs
+    val Xl = 22.dp  // bubbles, composer
     val Pill = 100  // percent
 }

@@ -34,7 +34,7 @@ Download the debug APK from the latest successful run of the [CI workflow](https
 ./gradlew testDebugUnitTest
 ```
 
-Requires JDK 17 and the Android SDK 34.
+Requires JDK 17 and the Android SDK (platform 37).
 
 ## Usage
 

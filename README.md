@@ -1,29 +1,20 @@
-<p align="center"><img src="docs/banner.svg" alt="GoChat" width="100%"></p>
+<p align="center"><img src="docs/banner.png" alt="GoChat: a native Android client for OpenCode Go" width="100%"></p>
 
-<p align="center">
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/chsxthwik/OPENCODE-GO-CHAT"></a>
-  <a href="https://github.com/chsxthwik/OPENCODE-GO-CHAT/actions/workflows/android.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/chsxthwik/OPENCODE-GO-CHAT/android.yml?branch=main&label=CI"></a>
-  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white">
-  <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white">
-  <a href="https://github.com/chsxthwik/OPENCODE-GO-CHAT/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/chsxthwik/OPENCODE-GO-CHAT"></a>
-</p>
+[![CI](https://github.com/chsxthwik/OPENCODE-GO-CHAT/actions/workflows/android.yml/badge.svg)](https://github.com/chsxthwik/OPENCODE-GO-CHAT/actions/workflows/android.yml)
 
-# GoChat
+GoChat is a native Android chat app for [OpenCode Go](https://opencode.ai/docs/go/), written in Kotlin and Compose. Paste one API key, pick a model and chat. It runs on Android 8.0 and newer.
 
-A native Android chat client for [OpenCode Go](https://opencode.ai/docs/go/). Paste one API key, pick from the models the Go gateway offers, and chat. Conversations stay on your device.
+## What it does
 
-## Features
+Replies stream in as they are written, and you can stop one, resume it if the connection drops, or ask again with another model. Tables, code blocks, lists and links are drawn properly, and each code block has its own copy button.
 
-- **Live model list** from the Go gateway, grouped picker, per-model protocol routing (`/chat/completions`, `/responses`, `/messages`) with automatic fallback to the other endpoints
-- **Streaming replies** over SSE with a thinking indicator and stop button
-- **Agent mode** that plans, runs steps and verifies, with an approval step and a resumable timeline
-- **Markdown** rendering: headings, lists, quotes, links, tables, fenced code with per-block copy
-- **Multi-chat** storage (Room): auto-titles, rename, fork from any message, search across history, per-conversation instructions
-- **Message actions**: copy, share, edit and resend, regenerate (optionally with another model), delete from here, resume interrupted replies
-- **Attachments**: code and documents as fenced context, images on vision models (auto-downscaled)
-- **Controls**: context-window slider, temperature, system prompt, token and latency readout, notification when a reply finishes in the background
-- **Custom gateway URL**: https, or plain http on localhost and LAN addresses only
-- **Private**: API key encrypted with AES-256/GCM in the AndroidKeyStore, backups disabled, no analytics
+Chats are stored on the phone. You can search all of them, rename them, give each its own instructions, and branch off from any message.
+
+You can attach code, documents and, on models that can see, images. Large images are scaled down first.
+
+Agent mode plans a task, asks for your approval, then works through the steps and checks the result. If it is interrupted, it picks up where it stopped.
+
+Your API key is encrypted with AES-256-GCM, using a key held in the Android Keystore. Backups are off and there are no analytics. A custom gateway must use https, except on localhost and your own network.
 
 ## Install
 
@@ -66,4 +57,4 @@ Transient failures (network, 5xx, rate limit) get one backoff retry per endpoint
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE), by QUANTUM.
